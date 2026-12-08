@@ -340,6 +340,11 @@ function openCount(kidId){var n=0;artsOpen().forEach(function(a){if(participates
 function dueScope(kidId){var s=0;artsOpen().forEach(function(a){if(participates(a,kidId))s+=dueFor(a,kidId);});return s;}
 function paidOpen(kidId){var s=0;artsOpen().forEach(function(a){if(participates(a,kidId))s+=paidBy(kidId,a.id);});return s;}
 function debtFor(kidId){return dueScope(kidId)-paidOpen(kidId);}
+/* v13.17: годовой план с человека */
+function planYear(){var s=0;artsScope().forEach(function(a){s+=rateYear(a);});return s;}
+/* v13.17: долг на сегодня по каждому объявленному сбору отдельно */
+function debtList(kidId){var o=[];artsOpen().forEach(function(a){if(!participates(a,kidId))return;
+  var d=dueFor(a,kidId)-paidBy(kidId,a.id);if(d>0)o.push({a:a,d:d});});return o;}
 function artCollected(artId){var s=0;Y().incomes.forEach(function(x){if(x.article===artId)s+=x.amount;});return s;}
 function artSpent(artId){var s=0;Y().expenses.forEach(function(x){if(x.article===artId)s+=x.amount;});return s;}
 function sumIncomes(){var s=0;Y().incomes.forEach(function(x){s+=x.amount;});return s;}
@@ -449,7 +454,7 @@ function render(){
   else h+=viewAdmin();
 
   h+='<footer>'+(REMOTE?'Данные обновляет казначей — страница всегда показывает свежую версию.':'Страница работает без интернета и обновляется вручную.')+
-     '<div class="updated">Касса класса · сборка v'+(DATA.meta.build||1)+'.14'+
+     '<div class="updated">Касса класса · сборка v'+(DATA.meta.build||1)+'.17'+
      (DATA.meta.keeper?' · '+esc(DATA.meta.keeper):'')+'</div></footer>';
   h+='</div>';
 
@@ -563,11 +568,10 @@ function kidsListHTML(){
     }else{
       var paid=paidScope(k.id), yr=expYear(k.id), d=debtFor(k.id);
       chip = yr<=0 ? '<span class="chip n">сборов пока нет</span>'
-           : paid>=yr ? '<span class="chip yr">всё сдано за год '+fmt(yr)+' ✓</span>'
+           : paid>=yr ? '<span class="chip yr">год сдан ✓</span>'
            : !openCount(k.id) ? '<span class="chip n">сборы ещё не объявлены</span>'
            : d>0 ? '<span class="chip r">долг '+fmt(d)+'</span>'
-           : d<0 ? '<span class="chip b">всё сдано по текущим сборам ✓ с переплатой</span>'
-                 : '<span class="chip b">всё сдано по текущим сборам ✓</span>';
+                 : '<span class="chip b">текущ.сдано ✓</span>';
       sub = 'сдано '+fmt(paid)+' из '+fmt(yr)+' за год';
     }
     h+='<div class="row" onclick="openKid(\''+k.id+'\')" style="cursor:pointer">'+
@@ -584,25 +588,43 @@ function openKid(id){
     h+='<div class="kid-contact"><div>📞 '+esc(c.phone||'—')+'</div><div>💳 Перевод от: '+esc(c.from||'—')+'</div><div>🏦 Банк: '+esc(c.bank||'—')+'</div></div>';
   }
   h+='<h3>По сборам</h3>';
-  var kp=paidScope(id),ky=expYear(id),kn=dueScope(id);
+  var kp=paidScope(id),ky=expYear(id);
   var kleft=Math.max(0,ky-kp),kpct=ky>0?Math.min(100,Math.round(kp/ky*100)):0;
   h+='<div class="ktot'+(ky>0&&kleft<=0?' done':'')+'">'+
      '<div class="big">Всего сдано '+fmt(kp)+' из '+fmt(ky)+' за год</div>'+
      '<div class="bar"><i style="width:'+kpct+'%"></i></div>'+
-     '<div class="sub">'+(ky<=0?'Сборы ещё не объявлены':kleft>0?'Осталось '+fmt(kleft)+' · '+kpct+'%':'Всё сдано ✓')+
-     (kn!==ky?' · нужно сдать на сегодня '+fmt(kn):'')+'</div></div>';
-  artsActive().forEach(function(a){
-    var chip;
+     '<div class="sub">'+(ky<=0?'Сборы ещё не объявлены':kleft>0?'Осталось до конца года: <b>'+fmt(kleft)+'</b> ('+kpct+'% сдано)':'Всё сдано за год ✓')+'</div>'+
+     (function(){var dl=debtList(id),dt=0;dl.forEach(function(r){dt+=r.d;});
+       if(ky<=0||kleft<=0)return '';
+       if(!dl.length)return '<div class="sub">На сегодня долгов нет ✓</div>';
+       return '<div class="sub" style="color:var(--red)">Долг на сегодня: <b>'+fmt(dt)+'</b> — '+
+         dl.map(function(r){return esc(r.a.name)+(dl.length>1?' '+fmt(r.d):'');}).join(', ')+'</div>';})()+
+     '</div>';
+  /* v13.17: «По сборам» — только объявленные (идущие и закрытые); ниже — будущие, ещё не объявленные */
+  function kidRow(a,future){
+    var chip,sub='';
     if(!participates(a,id))chip='<span class="chip n">не участвует</span>';
     else{
-      var p=paidBy(id,a.id),r=rateFor(a,id);
-      chip = p>=r ? '<span class="chip g">'+fmt(p)+' ✓'+(p>r?' (переплата)':'')+'</span>'
+      var p=paidBy(id,a.id),yr=rateYear(a,id),r=(future||isMonthly(a))?yr:rateFor(a,id);
+      chip = p>=r ? '<span class="chip g">'+fmt(p)+' ✓'+(p>yr?' (переплата)':'')+'</span>'
            : p>0 ? '<span class="chip a">'+fmt(p)+' из '+fmt(r)+'</span>'
-                 : '<span class="chip r">не сдано</span>';
+                 : '<span class="chip r">не сдано'+(future?' · '+fmt(r):'')+'</span>';
+      if(isMonthly(a)&&monthsTotal(a))
+      {var dd=isOpen(a)?dueFor(a,id)-p:0;
+        sub='по '+fmt(a.monthly.step)+' в месяц, '+monName(a.monthly.from)+'–'+monName(a.monthly.to)+
+            (p>=yr?'':isOpen(a)?(dd>0?' · <span style="color:var(--red)">долг на сегодня '+fmt(dd)+'</span>':' · на сегодня долга нет ✓'):'');}
     }
     var gift=(a.birthday&&(a.gifts||[]).indexOf(id)>=0)?' <span class="chip b">🎁 подарок вручён</span>':'';
-    h+='<div class="row"><div class="nm">'+(a.birthday?'🎂 ':'')+esc(a.name)+'</div><div>'+chip+gift+'</div></div>';
-  });
+    return '<div class="row"><div class="nm">'+(a.birthday?'🎂 ':'')+esc(a.name)+(sub?'<small>'+sub+'</small>':'')+'</div><div>'+chip+gift+'</div></div>';
+  }
+  var fut=[];
+  artsActive().forEach(function(a){
+    if(!(rateYear(a,id)>0)&&!paidBy(id,a.id))return; /* сборы без ставки и без взносов не показываем */
+    if(isOpen(a))h+=kidRow(a,false);else fut.push(a);});
+  if(fut.length){
+    h+='<h3>Будущие сборы (ещё не объявлены)</h3>';
+    fut.forEach(function(a){h+=kidRow(a,true);});
+  }
   var hist=Y().incomes.filter(function(x){return x.child===id;})
     .sort(function(a,b){return b.date<a.date?-1:1;});
   h+='<h3>История платежей</h3>';
@@ -1304,7 +1326,7 @@ function editArt(id){
     var st=artStatus(a);
     h+='<h3>Статус сбора</h3><div class="hint">'+st.ic+' <b>'+st.txt+'</b> — '+
        (isOpen(a)?'входит в долги родителей':'в долги не входит, пока сбор не объявлен')+
-       '. Годовой план 5 550 ₽ и строка «сдано … за год» считаются по всем сборам независимо от статуса.</div>';
+       '. Годовой план '+fmt(planYear())+' с человека и строка «сдано … за год» считаются по всем активным сборам независимо от статуса.</div>';
     if(isOpen(a))h+='<button class="btn sm gry" style="margin-bottom:8px" onclick="unopenArt(\''+id+'\')">↩ Вернуть в планы</button>';
   }
   h+='<button class="btn wide" onclick="saveArt('+(id?'\''+id+'\'':'null')+')">Сохранить</button>';
