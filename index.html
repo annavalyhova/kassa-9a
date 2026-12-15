@@ -273,6 +273,10 @@ function undo(){
   if(PW){var c=decryptSecure(PW,DATA.secure);if(c)CONTACTS=c;}
   markDirty();render();toast('↩ Отменено: '+u.label);
 }
+/* v13.15: сумма взноса со знаком (возврат — минус) и комментарий к взносу */
+function incMoney(n){return n<0?'<span class="money neg">'+fmt(n)+'</span>':'<span class="money pos">+'+fmt(n)+'</span>';}
+function noteHTML(t){return t?'<div class="ds" style="font-size:13px;color:var(--muted)">💬 '+esc(t)+'</div>':'';}
+function groupNotes(items){var o=[];items.forEach(function(x){if(x.note&&o.indexOf(x.note)<0)o.push(x.note);});return o;}
 function normPhone(s){return String(s||'').replace(/\D/g,'');}
 
 /* ===== выборки и расчёты ===== */
@@ -310,6 +314,8 @@ function rateText(a){
     return n?fmt(rateFor(a))+' (по '+fmt(a.monthly.step)+' × '+n+' мес.)':'по '+fmt(a.monthly.step)+' в месяц, с '+ymLabel(a.monthly.from);}
   return a.alt?fmt(a.rate)+' / '+fmt(a.alt.rate):fmt(a.rate);
 }
+/* v13.23: установленная ставка сбора коротко — для сводки */
+function rateShort(a){if(isMonthly(a))return 'по '+fmt(a.monthly.step)+' в месяц';return 'по '+(a.alt?fmt(a.rate)+' / '+fmt(a.alt.rate):fmt(a.rate));}
 function payStep(a,kidId){return isMonthly(a)?a.monthly.step:rateFor(a,kidId);}
 /* сбор закрыт для ребёнка: сдана вся годовая сумма. У бессрочного ежемесячного сбора
    и у сбора со ставкой 0 потолка нет — такие не прячем. */
@@ -340,9 +346,9 @@ function openCount(kidId){var n=0;artsOpen().forEach(function(a){if(participates
 function dueScope(kidId){var s=0;artsOpen().forEach(function(a){if(participates(a,kidId))s+=dueFor(a,kidId);});return s;}
 function paidOpen(kidId){var s=0;artsOpen().forEach(function(a){if(participates(a,kidId))s+=paidBy(kidId,a.id);});return s;}
 function debtFor(kidId){return dueScope(kidId)-paidOpen(kidId);}
-/* v13.17: годовой план с человека */
+/* v13.16: годовой план с человека (полное участие, основной вариант цены) */
 function planYear(){var s=0;artsScope().forEach(function(a){s+=rateYear(a);});return s;}
-/* v13.17: долг на сегодня по каждому объявленному сбору отдельно */
+/* v13.16: долг на сегодня по каждому объявленному сбору отдельно (переплата по одному сбору не гасит недостачу по другому) */
 function debtList(kidId){var o=[];artsOpen().forEach(function(a){if(!participates(a,kidId))return;
   var d=dueFor(a,kidId)-paidBy(kidId,a.id);if(d>0)o.push({a:a,d:d});});return o;}
 function artCollected(artId){var s=0;Y().incomes.forEach(function(x){if(x.article===artId)s+=x.amount;});return s;}
@@ -374,6 +380,25 @@ function noticeCounts(a,parts,closed){
   }
   return noticeLine(a,parts,rateFor(a),'',closed);
 }
+/* v13.24: автоматический текст плашки; казначей может заменить его своим (noticeTitle / noticeText) */
+var MONS_GEN=['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
+function monGen(v){return ymOk(v)?MONS_GEN[(+String(v).split('-')[1])-1]:String(v||'');}
+function noticeAuto(a,closed){
+  var ttl,note,qn='«'+esc(a.name)+'»',per=isMonthly(a)?'по '+fmt(a.monthly.step)+' в месяц':'';
+    if(closed){
+      ttl='Сбор закрыт: '+esc(a.name);
+      note=(isMonthly(a)?per:rateText(a)+' с человека')+' · плашка уйдёт, когда сдадут все';
+    }else if(isMonthly(a)){
+      var nm=noticeMonth(a);
+      if(nm.mode==='over'&&a.monthly.paused){ttl='Сбор '+qn+' приостановлен';note='Взносы приняты с '+monGen(a.monthly.from)+' по '+nm.label+' включительно — '+fmt(rateYear(a))+' с семьи. Если сбор возобновится, об этом сообщат отдельно.';}
+      else if(nm.mode==='over'){ttl='Сбор '+qn+' завершён';note='Все месяцы пройдены — плашку можно убрать.';}
+      else if(nm.mode==='last'){ttl='Идёт последний месяц сбора '+qn+' — '+nm.label;note='Предыдущие месяцы желательно закрыть · '+per;}
+      else if(nm.mode==='soon'){ttl='Сбор на '+qn+' ещё не начался';note='Первый месяц — '+nm.label+' · '+per;}
+      else{ttl='Открыт сбор на '+qn+' за '+nm.label;note='Предыдущие месяцы желательно закрыть · '+per;}
+    }else{ttl='Идёт сбор: '+esc(a.name);note=rateText(a)+' с человека';}
+  return {ttl:ttl,note:note};
+}
+function stripTags(h){var d=document.createElement('div');d.innerHTML=h;return d.textContent||'';}
 function noticeMonth(a){
   var from=a.monthly.from,to=a.monthly.to,now=ymNow(),nx=ymShift(now,1);
   if(ymOk(to)&&ymNum(now)>ymNum(to))return {mode:'over',label:monName(to)};
@@ -425,17 +450,8 @@ function render(){
     var full=0;parts.forEach(function(k){if(paidBy(k.id,a.id)>=rateFor(a,k.id))full++;});
     var rest=parts.length-full;
     if(closed&&rest<=0)return; /* закрытый сбор уходит сам, когда сдали все */
-    var ttl,note,qn='«'+esc(a.name)+'»',per=isMonthly(a)?'по '+fmt(a.monthly.step)+' в месяц':'';
-    if(closed){
-      ttl='Сбор закрыт: '+esc(a.name);
-      note=(isMonthly(a)?per:rateText(a)+' с человека')+' · плашка уйдёт, когда сдадут все';
-    }else if(isMonthly(a)){
-      var nm=noticeMonth(a);
-      if(nm.mode==='over'){ttl='Сбор '+qn+' завершён';note='Все месяцы пройдены — плашку можно убрать.';}
-      else if(nm.mode==='last'){ttl='Идёт последний месяц сбора '+qn+' — '+nm.label;note='Предыдущие месяцы желательно закрыть · '+per;}
-      else if(nm.mode==='soon'){ttl='Сбор на '+qn+' ещё не начался';note='Первый месяц — '+nm.label+' · '+per;}
-      else{ttl='Открыт сбор на '+qn+' за '+nm.label;note='Предыдущие месяцы желательно закрыть · '+per;}
-    }else{ttl='Идёт сбор: '+esc(a.name);note=rateText(a)+' с человека';}
+    var au=noticeAuto(a,closed);
+    var ttl=a.noticeTitle?esc(a.noticeTitle):au.ttl, note=a.noticeText?esc(a.noticeText):au.note;
     h+='<div class="notice-card'+(closed?' off':'')+'" onclick="openArt(\''+a.id+'\')">'+
        '<span class="nico">'+(closed?'📋':'📣')+'</span><div class="ntx"><b>'+ttl+'</b>'+
        '<div class="nsub2">'+note+'</div>'+
@@ -454,7 +470,7 @@ function render(){
   else h+=viewAdmin();
 
   h+='<footer>'+(REMOTE?'Данные обновляет казначей — страница всегда показывает свежую версию.':'Страница работает без интернета и обновляется вручную.')+
-     '<div class="updated">Касса класса · сборка v'+(DATA.meta.build||1)+'.17'+
+     '<div class="updated">Касса класса · сборка v'+(DATA.meta.build||1)+'.28'+
      (DATA.meta.keeper?' · '+esc(DATA.meta.keeper):'')+'</div></footer>';
   h+='</div>';
 
@@ -481,16 +497,23 @@ function viewSummary(){
   h+='<div class="row"><div class="nm">Есть долг по объявленным сборам</div><span class="chip '+(dc?'r':'g')+'">'+(dc?dc+' чел.':'все сдали ✓')+'</span></div>';
   h+='</div>';
 
+  h+=artsSummaryCard('openArt','Нажмите на сбор — откроется список, кто сдал, а кто нет.');
+  return h;
+}
+
+/* v13.26: карточка «Сборы: собрано и потрачено» — на Сводке и на вкладке Расходы */
+function artsSummaryCard(fn,hint){
+  var h='';
   h+='<div class="card"><h2>🎯 Сборы: собрано и потрачено</h2>';
   var arts=artsActive();
   if(!arts.length)h+='<div class="empty">Сборы ещё не объявлены</div>';
-  else h+='<div class="hint" style="margin-bottom:2px">Нажмите на сбор — откроется список, кто сдал, а кто нет.</div>';
+  else h+='<div class="hint" style="margin-bottom:2px">'+hint+'</div>';
   arts.forEach(function(a){
     var expected=0;kidsActive().forEach(function(k){if(participates(a,k.id))expected+=rateFor(a,k.id);});
     var got=artCollected(a.id), spent=artSpent(a.id);
     var pct=expected>0?Math.min(100,Math.round(got/expected*100)):0;
-    h+='<div style="margin:12px 0 14px;cursor:pointer" onclick="openArt(\''+a.id+'\')">';
-    h+='<div style="display:flex;justify-content:space-between;gap:8px"><b>'+(a.birthday?'🎂 ':'')+esc(a.name)+'</b>'+
+    h+='<div style="margin:12px 0 14px;cursor:pointer" onclick="'+fn+'(\''+a.id+'\')">';
+    h+='<div style="display:flex;justify-content:space-between;gap:8px"><b>'+(a.birthday?'🎂 ':'')+esc(a.name)+' <span style="font-weight:400;color:var(--muted)">('+rateShort(a)+')</span></b>'+
        '<span class="chip a">'+rateText(a)+' / чел.</span></div>';
     h+='<div class="pbar'+(pct>=100?' done':'')+'"><i style="width:'+pct+'%"></i></div>';
     h+='<div class="art-meta"><span>Собрано '+fmt(got)+' из '+fmt(expected)+' ('+pct+'%)</span>'+
@@ -500,7 +523,32 @@ function viewSummary(){
   h+='</div>';
   return h;
 }
-
+/* v13.26: окно «собрано и на что потрачено» по статье ('' — общая касса) */
+function openSpend(id){
+  var a=id?artById(id):null;
+  var exps=Y().expenses.filter(function(x){return (x.article||'')===(id||'');}).sort(function(p,q){return p.date<q.date?1:-1;});
+  var spent=0;exps.forEach(function(x){spent+=x.amount;});
+  var h='<h2>💸 '+esc(a?a.name:'Общая касса (без статьи)')+'<button class="x" onclick="closeModal()">✕</button></h2>';
+  if(a){
+    var got=artCollected(a.id),expected=0;kidsActive().forEach(function(k){if(participates(a,k.id))expected+=rateFor(a,k.id);});
+    h+='<div class="hint">Ставка '+rateShort(a)+' с человека</div>';
+    h+='<div class="row"><div class="nm">Собрано</div><span class="money pos">+'+fmt(got)+'</span></div>';
+    h+='<div class="row"><div class="nm">Ожидается к сбору на сегодня</div><span class="money">'+fmt(expected)+'</span></div>';
+    h+='<div class="row"><div class="nm">Потрачено</div><span class="money neg">−'+fmt(spent)+'</span></div>';
+    h+='<div class="row"><div class="nm"><b>Остаток по статье</b></div><span class="money" style="color:var(--acc)">'+fmt(got-spent)+'</span></div>';
+  }else{
+    h+='<div class="hint">Траты, не привязанные к сбору, — оплачены из общего остатка кассы (в том числе из переноса с прошлого года: '+fmt(Y().startBalance||0)+').</div>';
+    h+='<div class="row"><div class="nm"><b>Потрачено</b></div><span class="money neg">−'+fmt(spent)+'</span></div>';
+  }
+  h+='<h3>На что потрачено</h3>';
+  if(!exps.length)h+='<div class="empty">По этой статье трат пока не было</div>';
+  exps.forEach(function(x){
+    h+='<div class="exp-item"><div class="top"><span>'+esc(x.desc||'')+'</span><span class="money neg">−'+fmt(x.amount)+'</span></div>'+
+       '<div class="dt">'+dateRu(x.date)+'</div></div>';
+  });
+  if(a)h+='<button class="btn sec wide" style="margin-top:10px" onclick="openArt(\''+a.id+'\')">👥 Кто сдал, а кто нет</button>';
+  showModal(h);
+}
 /* ===== ВЗНОСЫ (дети) ===== */
 var kidsFilter='';
 function viewKids(){
@@ -631,8 +679,8 @@ function openKid(id){
   if(!hist.length)h+='<div class="empty">Платежей пока нет</div>';
   hist.forEach(function(x){
     h+='<div class="exp-item"><div class="top"><span><span class="tag">'+esc(artName(x.article))+'</span>'+
-       (x.method?'<span class="dt">'+esc(x.method)+'</span>':'')+'</span><span class="money pos">+'+fmt(x.amount)+'</span></div>'+
-       '<div class="dt">'+dateRu(x.date)+'</div></div>';
+       (x.method?'<span class="dt">'+esc(x.method)+'</span>':'')+'</span>'+incMoney(x.amount)+'</div>'+
+       noteHTML(x.note)+'<div class="dt">'+dateRu(x.date)+'</div></div>';
   });
   showModal(h);
 }
@@ -654,19 +702,29 @@ function openArt(id){
     (ymOk(a.monthly.to)?' по '+ymLabel(a.monthly.to):'')+'. '+
     (monthsDone(a)?'Идёт '+monthsDone(a)+'-й месяц'+(monthsTotal(a)?' из '+monthsTotal(a):'')+' — ставка увеличивается сама, первого числа каждого месяца.'
                   :'Сбор ещё не начался — ставка появится '+ymLabel(a.monthly.from)+'.')+'</div>';
+  if(PW&&CONTACTS&&isOpen(a)&&(none.length+part.length))h+='<div class="hint">🔒 Телефоны для обзвона видны только в режиме правки — родители их не видят.</div>';
   h+='<div class="btnrow" style="margin:8px 0 4px">'+
      '<span class="chip g">сдали: '+full.length+'</span>'+
      '<span class="chip a">частично: '+part.length+'</span>'+
      '<span class="chip r">не сдали: '+none.length+'</span>'+
      (out.length?'<span class="chip n">не участвуют: '+out.length+'</span>':'')+'</div>';
-  function block(title,arr,mk){
+  /* v13.18: телефон родителя для обзвона — только в правке казначея (PW+CONTACTS), родители не видят */
+  function callLine(k){
+    if(!PW||!CONTACTS||!k||!isOpen(a))return '';
+    var c=CONTACTS[k.id]||{},ph=String(c.phone||'').trim(),nm=String(c.from||'').trim();
+    if(!ph&&!nm)return '<small>📞 телефон не указан</small>';
+    var d=normPhone(ph);
+    return '<small>📞 '+(ph?(d?'<a href="tel:+'+(d.charAt(0)==='8'&&d.length===11?'7'+d.slice(1):d)+'" onclick="event.stopPropagation()" style="color:var(--acc);font-weight:700;text-decoration:none">'+esc(ph)+'</a>':esc(ph)):'—')+
+      (nm?' ('+esc(nm)+')':'')+'</small>';
+  }
+  function block(title,arr,mk,call){
     if(!arr.length)return '';
     var t='<h3>'+title+'</h3>';
-    arr.forEach(function(r){t+='<div class="row"><div class="nm">'+esc(r.k?r.k.name:r.name)+'</div>'+mk(r)+'</div>';});
+    arr.forEach(function(r){t+='<div class="row"><div class="nm">'+esc(r.k?r.k.name:r.name)+(call?callLine(r.k):'')+'</div>'+mk(r)+'</div>';});
     return t;
   }
-  h+=block('❌ Не сдали ('+none.length+')',none,function(r){return '<span class="chip r">долг '+fmt(r.r)+'</span>';});
-  h+=block('🕗 Сдали частично ('+part.length+')',part,function(r){return '<span class="chip a">сдано '+fmt(r.p)+' · долг '+fmt(r.r-r.p)+'</span>';});
+  h+=block('❌ Не сдали ('+none.length+')',none,function(r){return '<span class="chip r">долг '+fmt(r.r)+'</span>';},true);
+  h+=block('🕗 Сдали частично ('+part.length+')',part,function(r){return '<span class="chip a">сдано '+fmt(r.p)+' · долг '+fmt(r.r-r.p)+'</span>';},true);
   h+=block('✅ Сдали ('+full.length+')',full,function(r){return '<span class="chip g">'+fmt(r.p)+' ✓'+(r.p>r.r?' переплата':'')+'</span>';});
   if(a.alt){
     h+='<h3>💠 Разбивка по вариантам</h3>';
@@ -707,7 +765,7 @@ function viewExpenses(){
   (Y().notes||[]).forEach(function(n){
     h+='<div class="note">ℹ️ <b>Справочно:</b> '+esc(n.text)+'</div>';
   });
-  h+='<div class="card"><h2>📉 Расходы по статьям</h2>';
+  h+='<div class="card"><h2>📉 Расходы по статьям</h2><div class="hint" style="margin-bottom:6px">Нажмите на статью — откроется, сколько собрано и на что именно потрачено.</div>';
   var totals={},max=0;
   Y().expenses.forEach(function(x){totals[x.article||'']=(totals[x.article||'']||0)+x.amount;});
   var keys=Object.keys(totals).sort(function(a,b){return totals[b]-totals[a];});
@@ -715,7 +773,7 @@ function viewExpenses(){
   if(!keys.length)h+='<div class="empty">Расходов пока не было</div>';
   keys.forEach(function(k){
     var w=max>0?Math.max(3,Math.round(totals[k]/max*100)):0;
-    h+='<div class="bar-row"><div class="bl">'+esc(artName(k))+'</div>'+
+    h+='<div class="bar-row"'+' style="cursor:pointer" onclick="openSpend(\''+k+'\')"'+'><div class="bl">'+esc(artName(k))+'</div>'+
        '<div class="bt"><i style="width:'+w+'%"></i></div><div class="bv">'+fmt(totals[k])+'</div></div>';
   });
   h+='</div>';
@@ -1004,6 +1062,49 @@ function addIncCustom(kidId){
 }
 
 /* --- расход --- */
+/* v13.19: возврат денег семье — отрицательный взнос с комментарием, попадает в историю ребёнка */
+var rfKid='',rfArt='',rfOpen=false;
+function rfToggle(v){rfOpen=v;if(!v){rfKid='';rfArt='';}render();}
+function rfHintHTML(){
+  if(!rfKid||!rfArt)return 'Выберите ребёнка и сбор — здесь появится, сколько семья сдала по этому сбору.';
+  var p=paidBy(rfKid,rfArt),a=artById(rfArt);
+  return 'Сдано по сбору «'+esc(a?a.name:'')+'»: '+fmt(p)+'. Вернуть можно не больше этой суммы.';
+}
+function rfUpd(){rfKid=$('#rf-kid').value;rfArt=$('#rf-art').value;var e=document.getElementById('rf-hint');if(e)e.innerHTML=rfHintHTML();}
+function adminRefund(){
+  if(!rfOpen)return '<button class="btn sec wide" style="margin:0 0 14px" onclick="rfToggle(true)">↩ Возврат денег семье</button>';
+  var h='<div class="card"><h2>↩ Возврат денег семье<button class="btn sm sec" style="float:right" onclick="rfToggle(false)">Свернуть</button></h2>';
+  h+='<div class="hint" style="margin-bottom:8px">Когда семье возвращают лишнее, записывайте это здесь, а не расходом: возврат уменьшит сданное по сбору и появится в истории ребёнка с комментарием.</div>';
+  h+='<div class="grid2"><div><label class="f">Ребёнок</label><select id="rf-kid" onchange="rfUpd()"><option value="">— выберите —</option>';
+  kidsActive().forEach(function(k){h+='<option value="'+k.id+'"'+(k.id===rfKid?' selected':'')+'>'+esc(k.name)+'</option>';});
+  h+='</select></div><div><label class="f">Сбор</label><select id="rf-art" onchange="rfUpd()"><option value="">— выберите —</option>';
+  Y().articles.forEach(function(a){h+='<option value="'+a.id+'"'+(a.id===rfArt?' selected':'')+'>'+esc(a.name)+(a.active===false?' (архив)':'')+'</option>';});
+  h+='</select></div></div>';
+  h+='<div class="hint" id="rf-hint">'+rfHintHTML()+'</div>';
+  h+='<div class="grid2"><div><label class="f">Дата</label><input type="date" id="rf-date" value="'+todayISO()+'"></div>';
+  h+='<div><label class="f">Сумма возврата, ₽</label><input type="number" id="rf-sum" inputmode="numeric" placeholder="Например, 500"></div></div>';
+  h+='<label class="f">Как вернули</label><select id="rf-m">';
+  ['перевод с карты','Сбер','Тинькофф','ВТБ','Озон','Альфа','наличные','другое'].forEach(function(m){h+='<option>'+m+'</option>';});
+  h+='</select>';
+  h+='<label class="f">Причина (обязательно, видят родители)</label><input id="rf-note" placeholder="Например: взнос снижен, возвращено лишнее">';
+  h+='<button class="btn wide" onclick="addRefund()">Записать возврат</button></div>';
+  return h;
+}
+function addRefund(){
+  var kid=$('#rf-kid').value,art=$('#rf-art').value,date=$('#rf-date').value,sum=Math.round(Math.abs(parseFloat($('#rf-sum').value))),note=$('#rf-note').value.trim(),m=$('#rf-m').value;
+  if(!kid){toast('Выберите ребёнка');return;}
+  if(!art){toast('Выберите сбор');return;}
+  if(!date){toast('Укажите дату');return;}
+  if(!sum||!isFinite(sum)){toast('Укажите сумму возврата');return;}
+  if(!note){toast('Напишите причину возврата');return;}
+  var k=kidById(kid),p=paidBy(kid,art);
+  if(sum>p&&!confirm('Возврат '+fmt(sum)+' больше, чем сдано по сбору ('+fmt(p)+'). Всё равно записать?'))return;
+  if(!confirm('Записать возврат '+fmt(sum)+' семье «'+k.name+'» по сбору «'+artName(art)+'»?'))return;
+  snapshot('возврат семье: '+k.name);
+  Y().incomes.push({id:uid(),date:date,child:kid,article:art,amount:-sum,method:m,note:note,batch:uid()});
+  rfKid='';rfArt='';rfOpen=false;
+  markDirty();render();toast('Возврат записан: '+k.name.split(' ')[0]+' −'+fmt(sum));
+}
 function adminExpense(){
   var h='<div class="card"><h2>➖ Записать расход</h2>';
   h+='<div class="grid2"><div><label class="f">Статья</label><select id="ex-art">';
@@ -1013,7 +1114,8 @@ function adminExpense(){
   h+='<label class="f">Сумма, ₽</label><input type="number" id="ex-sum" inputmode="numeric" placeholder="Например, 1500">';
   h+='<label class="f">На что потрачено (обязательно)</label><input id="ex-desc" placeholder="Например: букет учителю на 1 сентября">';
   h+='<button class="btn wide" onclick="addExp()">Добавить расход</button>';
-  h+='<div class="hint">Описание увидят все родители — пишите так, чтобы через год было понятно. Исправить или удалить расход можно во вкладке «📒 Журнал».</div></div>';
+  h+='<div class="hint">Описание увидят все родители — пишите так, чтобы через год было понятно. Деньги, возвращённые семье, сюда не записывайте — для этого кнопка «↩ Возврат денег семье» ниже. Исправить или удалить расход можно во вкладке «📒 Журнал».</div></div>';
+  h+=adminRefund();
   h+='<div class="card"><h2>ℹ️ Справочные примечания</h2>';
   h+='<div class="hint" style="margin-bottom:8px">Показываются всем на вкладке «Расходы», но деньгами не являются и в кассе не участвуют. Например: «пособия куплены в прошлом году».</div>';
   (Y().notes||[]).forEach(function(n){
@@ -1097,10 +1199,11 @@ function adminLog(){
       var g=r.g,k=kidById(g.child),one=(g.items.length===1);
       var tag=one?artName(g.items[0].article):(g.items.length+' '+plural(g.items.length,'сбор','сбора','сборов'));
       h+='<div class="exp-item"><div class="top"><span><span class="tag pos">'+esc(tag)+'</span>'+esc(k?k.name:'?')+'</span>'+
-         '<span><span class="money pos">+'+fmt(g.sum)+'</span> '+
+         '<span>'+incMoney(g.sum)+' '+
          (one?'<button class="btn sm sec" onclick="editInc(\''+g.items[0].id+'\')">✎</button> <button class="btn sm red" onclick="delOp(\'inc\',\''+g.items[0].id+'\')">✕</button>'
              :'<button class="btn sm sec" onclick="openPay(\''+g.key+'\')">👁 разбивка</button>')+
          '</span></div>'+
+         groupNotes(g.items).map(noteHTML).join('')+
          '<div class="dt">'+dateRu(g.date)+(g.method?' · '+esc(g.method):'')+'</div></div>';
     }else{
       var x=r.o;
@@ -1117,12 +1220,12 @@ function openPay(key){
   var k=kidById(g.child);
   var h='<h2>💳 Поступление<button class="x" onclick="closeModal()">✕</button></h2>';
   h+='<div class="hint">'+esc(k?k.name:'?')+' · '+dateRu(g.date)+(g.method?' · '+esc(g.method):'')+'</div>';
-  h+='<div class="ktot" style="margin:8px 0 2px"><div class="big">Всего +'+fmt(g.sum)+'</div>'+
+  h+='<div class="ktot" style="margin:8px 0 2px"><div class="big">Всего '+(g.sum<0?fmt(g.sum):'+'+fmt(g.sum))+'</div>'+
      '<div class="sub">'+g.items.length+' '+plural(g.items.length,'сбор','сбора','сборов')+' в одном переводе</div></div>';
   h+='<h3>На какие сборы разложено</h3>';
   g.items.forEach(function(x){
-    h+='<div class="row"><div class="nm">'+esc(artName(x.article))+'</div>'+
-       '<span><span class="money pos">+'+fmt(x.amount)+'</span> '+
+    h+='<div class="row"><div class="nm">'+esc(artName(x.article))+(x.note?'<small>💬 '+esc(x.note)+'</small>':'')+'</div>'+
+       '<span>'+incMoney(x.amount)+' '+
        '<button class="btn sm sec" onclick="editInc(\''+x.id+'\')">✎</button> '+
        '<button class="btn sm red" onclick="delPayItem(\''+key+'\',\''+x.id+'\')">✕</button></span></div>';
   });
@@ -1150,9 +1253,13 @@ function editInc(id){
   h+='<div class="grid2"><div><label class="f">Дата</label><input type="date" id="ei-date" value="'+esc(x.date)+'"></div>';
   h+='<div><label class="f">Сумма, ₽</label><input type="number" id="ei-sum" inputmode="numeric" value="'+x.amount+'"></div></div>';
   h+='<label class="f">Способ оплаты</label><select id="ei-m">';
-  ['Сбер','Тинькофф','ВТБ','Озон','Альфа','наличные','другое'].forEach(function(m){
+  var mlist=['Сбер','Тинькофф','ВТБ','Озон','Альфа','наличные','другое'];
+  if(x.method&&mlist.indexOf(x.method)<0)mlist.unshift(x.method);
+  mlist.forEach(function(m){
     h+='<option'+(m===x.method?' selected':'')+'>'+m+'</option>';});
   h+='</select>';
+  h+='<label class="f">Комментарий (видят родители, не обязательно)</label><input id="ei-note" value="'+esc(x.note||'')+'">';
+  h+='<div class="hint">Возврат денег семье записывается суммой с минусом, например −500.</div>';
   h+='<button class="btn wide" onclick="saveIncEdit(\''+id+'\')">Сохранить</button>';
   showModal(h);
 }
@@ -1160,9 +1267,10 @@ function saveIncEdit(id){
   var x=findOp(Y().incomes,id);if(!x)return;
   var sum=parseFloat($('#ei-sum').value),date=$('#ei-date').value;
   if(!date){toast('Укажите дату');return;}
-  if(!(sum>0)){toast('Укажите сумму больше нуля');return;}
+  if(!sum||!isFinite(sum)){toast('Укажите сумму (возврат — с минусом)');return;}
   snapshot('правка взноса');
   x.article=$('#ei-art').value;x.date=date;x.amount=Math.round(sum);x.method=$('#ei-m').value;
+  var nt=$('#ei-note').value.trim();if(nt)x.note=nt;else delete x.note;
   markDirty();closeModal();render();toast('Взнос исправлен');
 }
 function editExp(id){
@@ -1318,10 +1426,17 @@ function editArt(id){
      '<div class="grid2"><div><label class="f">Взнос за месяц, ₽</label><input id="a-mo-step" type="number" inputmode="numeric" value="'+(mo.step||'')+'" placeholder="350"></div>'+
      '<div><label class="f">Первый месяц</label><input id="a-mo-from" type="month" value="'+esc(mo.from||'')+'" placeholder="2026-09"></div></div>'+
      '<label class="f">Последний месяц (не обяз.)</label><input id="a-mo-to" type="month" value="'+esc(mo.to||'')+'" placeholder="2027-05">'+
+     '<div class="checkrow"><input type="checkbox" id="a-mo-pause"'+(mo.paused?' checked':'')+'><label for="a-mo-pause">⏸ Сбор приостановлен — последний месяц выше временный, сбор может возобновиться</label></div>'+
      '<div class="hint">Для сборов вроде хознужд, где семьи платят каждый месяц. Ставка сама становится больше на сумму взноса первого числа каждого месяца — вручную править ничего не нужно и сохранять тоже. После последнего месяца рост прекращается. Если поле месяца вводится вручную, формат такой: 2026-09.</div>';
   h+='<div class="checkrow" style="margin-top:10px"><input type="checkbox" id="a-bd"'+(a.birthday?' checked':'')+'><label for="a-bd">🎂 Особый тип: сбор на дни рождения детей</label></div>'+
   '<div class="hint" style="margin:-2px 0 4px 30px">Приложение не угадывает тип по названию, поэтому галочка есть у каждого сбора — но нужна она обычно только одному: у него появляются отметки «подарок вручён» и связь с вкладкой 🎂 ДР. У обычных сборов оставьте её пустой.</div>';
   h+='<div class="checkrow"><input type="checkbox" id="a-nt"'+(a.notice?' checked':'')+'><label for="a-nt">📣 Объявить сбор родителям — плашка на главной, её видят все. С этого момента сбор входит в долги. Первое нажатие ✕ на плашке закрывает сбор: она станет серой и останется висеть со списком тех, кто не сдал. Второе нажатие убирает её совсем</label></div>';
+  var au0=id?noticeAuto(a,!!a.nclosed):null;
+  h+='<h3>✏️ Текст плашки на главной (не обязательно)</h3>'+
+     '<label class="f">Заголовок плашки</label><input id="a-nt-ttl" value="'+esc(a.noticeTitle||'')+'" placeholder="'+esc(au0?stripTags(au0.ttl):'Пусто — заголовок составится сам')+'">'+
+     '<label class="f">Текст плашки</label><textarea id="a-nt-txt" rows="3" placeholder="'+esc(au0?stripTags(au0.note):'Пусто — текст составится сам')+'">'+esc(a.noticeText||'')+'</textarea>'+
+     '<div class="hint">Оставьте поле пустым — приложение напишет текст само (он виден серым в поле). Впишите свой — на плашке будет ваш. Чтобы вернуть автоматический, сотрите текст и сохраните.'+
+     (au0?' <button class="btn sm sec" type="button" onclick="$(\'#a-nt-ttl\').value=$(\'#a-nt-ttl\').placeholder;$(\'#a-nt-txt\').value=$(\'#a-nt-txt\').placeholder">Подставить текущий текст для правки</button>':'')+'</div>';
   if(id){
     var st=artStatus(a);
     h+='<h3>Статус сбора</h3><div class="hint">'+st.ic+' <b>'+st.txt+'</b> — '+
@@ -1329,8 +1444,43 @@ function editArt(id){
        '. Годовой план '+fmt(planYear())+' с человека и строка «сдано … за год» считаются по всем активным сборам независимо от статуса.</div>';
     if(isOpen(a))h+='<button class="btn sm gry" style="margin-bottom:8px" onclick="unopenArt(\''+id+'\')">↩ Вернуть в планы</button>';
   }
+  h+='<div class="ktot" id="a-prev" style="margin:10px 0"></div>';
   h+='<button class="btn wide" onclick="saveArt('+(id?'\''+id+'\'':'null')+')">Сохранить</button>';
   showModal(h);
+  artPrevBind(id);
+}
+/* v13.20: живой расчёт годовой суммы в редакторе сбора */
+function artPrevCalc(){
+  var moOn=$('#a-mo').checked,step=parseFloat($('#a-mo-step').value),from=$('#a-mo-from').value.trim(),to=$('#a-mo-to').value.trim(),rate=parseFloat($('#a-rate').value);
+  if(moOn){
+    if(!(step>0)||!ymOk(from))return {txt:'Укажите взнос за месяц и первый месяц — здесь появится годовая сумма.'};
+    if(!ymOk(to))return {txt:'Последний месяц не указан — сбор бессрочный, годовой суммы у него нет.'};
+    var n=Math.max(1,ymNum(to)-ymNum(from)+1);
+    return {sum:Math.round(step)*n,txt:fmt(Math.round(step))+' × '+n+' мес. ('+monName(from)+'–'+monName(to)+')'};
+  }
+  if(!(rate>=0))return {txt:'Укажите ставку.'};
+  var alt=parseFloat($('#a-alt-rate').value);
+  return {sum:Math.round(rate),txt:alt>0?'вариант 2 — '+fmt(Math.round(alt)):''};
+}
+function artPrevShow(id){
+  var e=document.getElementById('a-prev');if(!e)return;
+  var r=artPrevCalc(),h;
+  if(r.sum===undefined)h='<div class="sub">'+esc(r.txt)+'</div>';
+  else{
+    var old=0;if(id){var a=artById(id);if(a)old=rateYear(a);}
+    var tot=planYear()-old+r.sum;
+    h='<div class="big">По этому сбору за год: '+fmt(r.sum)+' с человека</div>'+
+      (r.txt?'<div class="sub">'+esc(r.txt)+'</div>':'')+
+      '<div class="sub">Годовой план по всем сборам станет '+fmt(tot)+(id&&tot!==planYear()?' (сейчас '+fmt(planYear())+')':'')+'. Суммы «сдано … за год» в карточках детей пересчитаются сами после сохранения.</div>';
+  }
+  e.innerHTML=h;
+}
+function artPrevBind(id){
+  ['a-rate','a-alt-rate','a-mo','a-mo-step','a-mo-from','a-mo-to'].forEach(function(k){
+    var el=document.getElementById(k);if(!el)return;
+    el.addEventListener('input',function(){artPrevShow(id);});el.addEventListener('change',function(){artPrevShow(id);});
+  });
+  artPrevShow(id);
 }
 function unopenArt(id){
   var a=artById(id); if(!a)return;
@@ -1350,7 +1500,7 @@ function saveArt(id){
     if(moTo&&!ymOk(moTo)){toast('Последний месяц указан неверно — формат 2027-05');return;}
     if(moTo&&ymNum(moTo)<ymNum(moFrom)){toast('Последний месяц раньше первого');return;}
   }else if(!(rate>=0)){toast('Укажите ставку (можно 0)');return;}
-  var bd=$('#a-bd').checked,nt=$('#a-nt').checked;
+  var bd=$('#a-bd').checked,nt=$('#a-nt').checked,ntTtl=$('#a-nt-ttl').value.trim(),ntTxt=$('#a-nt-txt').value.trim();
   var altRate=parseFloat($('#a-alt-rate').value),altLab=$('#a-alt-lab').value.trim(),mainLab=$('#a-lab').value.trim();
   var baseRate=(rate>=0)?Math.round(rate):0;
   snapshot(id?'правка сбора':'новый сбор');
@@ -1359,12 +1509,15 @@ function saveArt(id){
     if(!nt||!prevNt)delete a.nclosed;}
   else{a={id:uid(),name:name,rate:baseRate,active:true,birthday:bd,notice:nt,excluded:[],gifts:[]};Y().articles.push(a);}
   if(nt)a.opened=true;
+  if(ntTtl)a.noticeTitle=ntTtl;else delete a.noticeTitle;
+  if(ntTxt)a.noticeText=ntTxt;else delete a.noticeText;
   a.label=mainLab||undefined;
   if(altRate>0&&!moOn){a.alt={rate:Math.round(altRate),label:altLab||'вариант 2'};a.altKids=a.altKids||[];}
   else{delete a.alt;delete a.altKids;}
   if(moOn){
     a.monthly={step:Math.round(moStep),from:moFrom};
     if(ymOk(moTo))a.monthly.to=moTo;
+    if(ymOk(moTo)&&$('#a-mo-pause').checked)a.monthly.paused=true;
     a.rate=Math.round(moStep);
   }else delete a.monthly;
   markDirty();closeModal();render();
